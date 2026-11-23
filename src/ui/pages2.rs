@@ -206,17 +206,12 @@ impl App {
                                                     regular(12.5),
                                                     color,
                                                 );
-                                                ui.add(
-                                                    egui::Label::new(
-                                                        RichText::new(&i.path).size(13.0),
-                                                    )
-                                                    .truncate(),
-                                                )
-                                                .on_hover_text(if i.detail.is_empty() {
-                                                    &i.path
-                                                } else {
-                                                    &i.detail
-                                                });
+                                                widgets::line_label(ui, &i.path, 13.0, p.text)
+                                                    .on_hover_text(if i.detail.is_empty() {
+                                                        &i.path
+                                                    } else {
+                                                        &i.detail
+                                                    });
                                             });
                                         }
                                         let more = r.items.len().saturating_sub(300) as u64

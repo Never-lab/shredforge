@@ -21,9 +21,10 @@ use std::os::windows::fs::{FileTimesExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 use windows::core::PCWSTR;
+use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Storage::FileSystem::{
-    FindClose, FindFirstStreamW, FindNextStreamW, SetFileAttributesW, FILE_FLAGS_AND_ATTRIBUTES,
-    STREAM_INFO_LEVELS,
+    FindClose, FindFirstStreamW, FindNextStreamW, GetFileInformationByHandle, SetFileAttributesW,
+    BY_HANDLE_FILE_INFORMATION, FILE_FLAGS_AND_ATTRIBUTES, STREAM_INFO_LEVELS,
 };
 
 const ATTR_READONLY: u32 = 0x1;
@@ -125,6 +126,12 @@ pub struct ShredSummary {
     pub bytes_written: u64,
     pub bytes_verified: u64,
     pub bytes_mismatched: u64,
+    /// Files whose last pass was read back and matched.
+    pub files_verified: u64,
+    /// Files whose read-back did not match what was written.
+    pub files_mismatched: u64,
+    /// Files that had further names (hard links) somewhere else.
+    pub hard_linked: u64,
     /// Files that were open elsewhere (candidates for "on next sign-in").
     pub in_use: Vec<PathBuf>,
     pub cancelled: bool,
@@ -194,6 +201,31 @@ pub fn list_streams(path: &Path) -> Vec<(String, u64)> {
         let _ = FindClose(handle);
     }
     out
+}
+
+/// How many names (hard links) the file behind this handle has.
+pub fn link_count(file: &File) -> u32 {
+    use std::os::windows::io::AsRawHandle;
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: the handle is open for the lifetime of `file`; `info` is a plain out-struct.
+    match unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info) } {
+        Ok(()) => info.nNumberOfLinks.max(1),
+        Err(_) => 1,
+    }
+}
+
+/// Sets every date of a folder to the neutral one, so the folder's record
+/// says nothing about when it was used. Best effort.
+pub fn neutralise_folder_times(path: &Path) -> bool {
+    const FILE_WRITE_ATTRIBUTES: u32 = 0x0100;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    std::fs::OpenOptions::new()
+        .access_mode(FILE_WRITE_ATTRIBUTES)
+        .share_mode(7)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(long_path(path))
+        .and_then(|f| f.set_times(neutral_times()))
+        .is_ok()
 }
 
 fn stream_path(path: &Path, stream: &str) -> PathBuf {
@@ -397,7 +429,10 @@ impl Run<'_> {
         }
         let before = self.p.done;
         let streams_before = self.summary.streams;
+        let mismatched_before = self.summary.bytes_mismatched;
+        let mut links = 1;
         let result = self.overwrite_file(path).and_then(|file| {
+            links = link_count(&file);
             // Stage 2: no length, no meaningful dates.
             file.set_len(0)?;
             let _ = file.set_times(neutral_times());
@@ -407,8 +442,12 @@ impl Run<'_> {
             let last = scrub_name(path, self.opts.rename_rounds);
             std::fs::remove_file(long_path(&last))
         });
-        // Whatever happened, the bar moves past this file.
-        self.p.done = before + size * self.opts.method.passes.len() as u64;
+        // Whatever happened, the bar moves past this file. It never moves
+        // back: alternate data streams have already been counted on top.
+        self.p.done = self
+            .p
+            .done
+            .max(before + size * self.opts.method.passes.len() as u64);
         self.p.items_done += 1;
         match result {
             Ok(()) => {
@@ -416,6 +455,22 @@ impl Run<'_> {
                 let streams = self.summary.streams - streams_before;
                 if streams > 0 {
                     notes.insert(0, "alternate data streams shredded too");
+                }
+                let mut notes: Vec<String> = notes.iter().map(|n| n.to_string()).collect();
+                if links > 1 {
+                    self.summary.hard_linked += 1;
+                    notes.push(format!(
+                        "had {} elsewhere (hard links): the shared data was overwritten, so {} now empty",
+                        crate::util::plural(links as u64 - 1, "other name", "other names"),
+                        if links == 2 {
+                            "that name is"
+                        } else {
+                            "those names are"
+                        }
+                    ));
+                }
+                if self.opts.verify {
+                    self.summary.files_verified += 1;
                 }
                 self.item(
                     path,
@@ -430,6 +485,9 @@ impl Run<'_> {
                 Err(Fail::Cancelled)
             }
             Err(e) => {
+                if self.summary.bytes_mismatched > mismatched_before {
+                    self.summary.files_mismatched += 1;
+                }
                 if attrs & (ATTR_READONLY | ATTR_HIDDEN | ATTR_SYSTEM) != 0 && path_exists(path) {
                     // Put the attributes back on a file we could not shred.
                     set_attrs(path, attrs & 0x27);
@@ -560,6 +618,7 @@ impl Run<'_> {
                 self.summary.streams += 1;
             }
         }
+        neutralise_folder_times(path);
         let last = scrub_name(path, self.opts.rename_rounds);
         match std::fs::remove_dir(long_path(&last)) {
             Ok(()) => {
@@ -933,6 +992,33 @@ mod tests {
     }
 
     #[test]
+    fn progress_never_goes_back_for_files_with_streams() {
+        let t = Temp::new("ads-progress");
+        let mut paths = Vec::new();
+        for name in ["one.txt", "two.txt"] {
+            let f = t.path(name);
+            std::fs::write(&f, secret(3000)).unwrap();
+            std::fs::write(stream_path(&f, "big"), secret(40_000)).unwrap();
+            paths.push(f);
+        }
+        let mut seen = Vec::new();
+        let s = shred_paths(
+            &open_guard(),
+            &paths,
+            &opts(vec![Pass::Zeros, Pass::Ones]),
+            &Control::new(),
+            &mut |p| seen.push((p.done, p.total)),
+        )
+        .unwrap();
+        assert_eq!((s.files, s.streams, s.problems), (2, 2, 0));
+        assert!(
+            seen.windows(2).all(|w| w[0].0 <= w[1].0),
+            "progress went back: {seen:?}"
+        );
+        assert_eq!(*seen.last().unwrap(), (172_000, 172_000));
+    }
+
+    #[test]
     fn read_only_hidden_and_empty_files_are_shredded() {
         let t = Temp::new("attrs");
         let f = t.path("locked-down.txt");
@@ -1144,6 +1230,85 @@ mod tests {
             (0, 2_500_000, 0)
         );
         assert!(!f.exists());
+    }
+
+    #[test]
+    fn verification_is_counted_per_file() {
+        let t = Temp::new("verify-count");
+        let (a, b) = (t.path("a.bin"), t.path("b.bin"));
+        std::fs::write(&a, secret(70_000)).unwrap();
+        std::fs::write(&b, secret(10)).unwrap();
+        let mut o = opts(vec![Pass::Zeros, Pass::Random]);
+        o.verify = true;
+        let s = shred(&[a, b], &o);
+        assert_eq!((s.files, s.files_verified, s.files_mismatched), (2, 2, 0));
+        assert_eq!(s.bytes_verified, 70_010);
+        // Without verification nothing is claimed.
+        let c = t.path("c.bin");
+        std::fs::write(&c, secret(10)).unwrap();
+        let s = shred(std::slice::from_ref(&c), &opts(vec![Pass::Zeros]));
+        assert_eq!((s.files, s.files_verified), (1, 0));
+    }
+
+    #[test]
+    fn hard_links_are_counted_and_noted() {
+        let t = Temp::new("hardlink");
+        let f = t.path("shared.txt");
+        std::fs::write(&f, secret(3000)).unwrap();
+        let single = t.path("single.txt");
+        std::fs::write(&single, secret(3000)).unwrap();
+        assert_eq!(link_count(&File::open(&f).unwrap()), 1);
+        let twin = t.path("second-name.txt");
+        std::fs::hard_link(&f, &twin).unwrap();
+        assert_eq!(link_count(&File::open(&f).unwrap()), 2);
+        let s = shred(&[f.clone(), single], &opts(vec![Pass::Zeros]));
+        assert_eq!((s.files, s.hard_linked, s.problems), (2, 1, 0));
+        let item = s
+            .items
+            .iter()
+            .find(|i| i.path.ends_with("shared.txt"))
+            .unwrap();
+        assert!(item.detail.contains("1 other name"), "{}", item.detail);
+        let other = s
+            .items
+            .iter()
+            .find(|i| i.path.ends_with("single.txt"))
+            .unwrap();
+        assert!(other.detail.is_empty(), "{}", other.detail);
+        assert_eq!(std::fs::metadata(&twin).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn folder_dates_are_neutralised() {
+        let t = Temp::new("folder-dates");
+        let d = t.path("Holiday 2023");
+        std::fs::create_dir_all(&d).unwrap();
+        assert!(neutralise_folder_times(&d));
+        let m = std::fs::metadata(&d).unwrap();
+        let year_2000 = SystemTime::UNIX_EPOCH + Duration::from_secs(946_684_800);
+        assert!(m.modified().unwrap() < year_2000);
+        assert!(m.created().unwrap() < year_2000);
+        assert!(!neutralise_folder_times(&t.path("missing")));
+    }
+
+    #[test]
+    fn kurdish_and_arabic_names_are_shredded_and_scrubbed() {
+        let t = Temp::new("rtl");
+        let folder = t.path("بەڵگەنامەکان");
+        std::fs::create_dir_all(&folder).unwrap();
+        let f = folder.join("ڕاپۆرتی ساڵانە.txt");
+        std::fs::write(&f, secret(5000)).unwrap();
+        let arabic = "تقرير سري.pdf";
+        let g = t.path(arabic);
+        std::fs::write(&g, secret(100)).unwrap();
+        let end = scrub_name(&g, 2);
+        let name = end.file_name().unwrap().to_string_lossy().into_owned();
+        assert_eq!(name.chars().count(), arabic.chars().count());
+        assert!(name.is_ascii(), "{name}");
+        let s = shred(&[folder.clone(), end], &opts(vec![Pass::Random]));
+        assert_eq!((s.files, s.folders, s.problems), (2, 1, 0));
+        assert!(s.items.iter().any(|i| i.path.contains("ڕاپۆرتی")));
+        assert_eq!(std::fs::read_dir(&t.0).unwrap().count(), 0);
     }
 
     #[test]

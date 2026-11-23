@@ -9,7 +9,7 @@ use shredforge::method::Method;
 use shredforge::settings::Settings;
 use shredforge::ui::{self, Options};
 use shredforge::util::human_size;
-use shredforge::{context_menu, handoff, sys};
+use shredforge::{context_menu, handoff, schedule, sys};
 use std::time::{Duration, Instant};
 
 fn main() -> eframe::Result<()> {
@@ -146,7 +146,13 @@ fn headless(command: Command) -> i32 {
             context_menu::unregister(context_menu::CLASSES),
             "Explorer menu entry removed.",
         ),
-        Command::Run(job) => run_job(job),
+        Command::RunSchedule(id) => run_schedule(&id),
+        Command::RemoveSchedules => {
+            let n = schedule::unregister_all(schedule::TASK_PREFIX, &sys::app_dir());
+            println!("Removed {n} scheduled task(s) from Windows Task Scheduler.");
+            0
+        }
+        Command::Run(job) => run_job(job, None),
         Command::Gui(_) => 0,
     }
 }
@@ -164,7 +170,34 @@ fn report_result(result: Result<(), String>, ok: &str) -> i32 {
     }
 }
 
-fn run_job(cli: CliJob) -> i32 {
+/// What Windows Task Scheduler starts. The job comes from the list kept by
+/// the Schedule page: an id that is not in it (removed, or never there) or a
+/// schedule that is switched off does nothing.
+fn run_schedule(id: &str) -> i32 {
+    let dir = sys::app_dir();
+    let Some(s) = schedule::load(&dir).into_iter().find(|s| s.id == id) else {
+        eprintln!("There is no schedule {id} any more. Nothing was done.");
+        // (A task cannot remove itself: Windows waits for it to end first.)
+        return 3;
+    };
+    if !s.enabled {
+        println!("This schedule is switched off. Nothing was done.");
+        return 0;
+    }
+    let settings = Settings::load(&dir);
+    run_job(
+        CliJob {
+            job: s.job(settings.small_files),
+            method: Some(s.method.clone()),
+            verify: None,
+            dry_run: false,
+            report: None,
+        },
+        Some(s.report_label()),
+    )
+}
+
+fn run_job(cli: CliJob, schedule: Option<String>) -> i32 {
     let settings = Settings::load(&sys::app_dir());
     let method = match &cli.method {
         Some(id) => match Method::resolve(id, &settings.custom_passes) {
@@ -207,7 +240,7 @@ fn run_job(cli: CliJob) -> i32 {
     );
     let ctl = Control::new();
     let mut last = Instant::now();
-    let report = jobs::run(&cli.job, &opts, &ctl, &mut |p| {
+    let mut report = jobs::run(&cli.job, &opts, &ctl, &mut |p| {
         if last.elapsed() >= Duration::from_secs(2) && p.total > 0 {
             last = Instant::now();
             println!(
@@ -221,6 +254,7 @@ fn run_job(cli: CliJob) -> i32 {
             );
         }
     });
+    report.schedule = schedule.unwrap_or_default();
     println!();
     print!("{}", report.to_text());
     if !cli.dry_run {

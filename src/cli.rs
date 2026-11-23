@@ -12,6 +12,7 @@ pub const USAGE: &str = "ShredForge - secure shredder
 Shredding from the command line (nothing runs without --yes or a typed --confirm):
   --shred <paths...> [--yes]         shred files and folders; without --yes the window
                                      opens and asks first
+  --shred-contents <folder> --yes    shred everything inside a folder; the folder stays
   --recycle-bin [--yes]              shred everything in your Recycle Bin
   --free-space <X:> --yes            wipe the free space of a volume
         [--no-small-files]           skip filling the file table with tiny files
@@ -31,6 +32,9 @@ Options:
 
 Other:
   --register-menu / --unregister-menu   add or remove the Explorer right-click entry
+  --run-schedule <id>  run a job from the Schedule page (this is what Windows Task
+                      Scheduler starts); does nothing if that schedule was removed
+  --remove-schedules  remove every ShredForge task from Windows Task Scheduler
   --selftest          shred test files in a temp folder and wipe a test disk image
   --screenshot <png> [--view <name>] [--light]   render one screen and exit (with --demo)
   --help, --version
@@ -75,6 +79,10 @@ pub enum Command {
     ListMethods,
     RegisterMenu,
     UnregisterMenu,
+    /// Run the schedule with this id, as Task Scheduler does.
+    RunSchedule(String),
+    /// Remove every scheduled task (used by the uninstaller).
+    RemoveSchedules,
     Gui(GuiArgs),
     Run(CliJob),
 }
@@ -145,6 +153,8 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             "--list-methods" => simple = Some(Command::ListMethods),
             "--register-menu" => simple = Some(Command::RegisterMenu),
             "--unregister-menu" => simple = Some(Command::UnregisterMenu),
+            "--remove-schedules" => simple = Some(Command::RemoveSchedules),
+            "--run-schedule" => simple = Some(Command::RunSchedule(value(&mut i, a)?)),
             "--demo" => gui.demo = true,
             "--light" => gui.light = true,
             "--pending" => gui.pending = true,
@@ -165,7 +175,8 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
                 }
             }
             "--recycle-bin" => set_action(&mut action, a)?,
-            "--free-space" | "--wipe-volume" | "--wipe-disk" | "--wipe-image" => {
+            "--free-space" | "--wipe-volume" | "--wipe-disk" | "--wipe-image"
+            | "--shred-contents" => {
                 set_action(&mut action, a)?;
                 target = Some(value(&mut i, a)?);
             }
@@ -279,6 +290,14 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             }
             cli(Job::Disk { number })
         }
+        Some("--shred-contents") => {
+            if !(yes || dry_run) {
+                return Err("--shred-contents only runs with --yes (or --dry-run).".into());
+            }
+            cli(Job::Contents {
+                folder: clean_path(&target_or("--shred-contents")?),
+            })
+        }
         Some("--wipe-image") => {
             if !(yes || dry_run) {
                 return Err("--wipe-image only runs with --yes (or --dry-run).".into());
@@ -311,6 +330,31 @@ mod tests {
             Ok(Command::Gui(g)) => g,
             other => panic!("expected the window, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn schedules_and_folder_contents() {
+        assert_eq!(
+            p(&["--run-schedule", "0a1b2c3d"]),
+            Ok(Command::RunSchedule("0a1b2c3d".into()))
+        );
+        assert!(p(&["--run-schedule"]).is_err());
+        assert_eq!(p(&["--remove-schedules"]), Ok(Command::RemoveSchedules));
+        assert!(
+            p(&["--shred-contents", "D:\\Scans"]).is_err(),
+            "needs --yes"
+        );
+        let j = job(&["--shred-contents", "D:\\Scans", "--yes", "--method", "zero"]);
+        assert_eq!(
+            j.job,
+            Job::Contents {
+                folder: PathBuf::from("D:\\Scans")
+            }
+        );
+        assert_eq!(j.method.as_deref(), Some("zero"));
+        assert!(job(&["--shred-contents", "D:\\Scans", "--dry-run"]).dry_run);
+        assert!(p(&["--shred-contents", "D:\\Scans", "--recycle-bin", "--yes"]).is_err());
+        assert!(USAGE.contains("--shred-contents") && USAGE.contains("--run-schedule"));
     }
 
     #[test]

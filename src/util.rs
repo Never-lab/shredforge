@@ -144,6 +144,26 @@ pub fn middle_elide(s: &str, max: usize) -> String {
     format!("{start}…{end}")
 }
 
+/// The absolute paths in a piece of pasted text, one per line, with or
+/// without quotes (what Explorer's "Copy as path" produces). Anything that is
+/// not a full path is ignored.
+pub fn paths_from_text(text: &str) -> Vec<PathBuf> {
+    text.lines()
+        .map(|l| l.trim().trim_matches('"').trim())
+        .filter(|l| {
+            let b = l.as_bytes();
+            l.len() < 32_000
+                && ((b.len() >= 3
+                    && b[0].is_ascii_alphabetic()
+                    && b[1] == b':'
+                    && (b[2] == b'\\' || b[2] == b'/'))
+                    || l.starts_with("\\\\"))
+        })
+        .take(500)
+        .map(PathBuf::from)
+        .collect()
+}
+
 pub fn html_escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -170,6 +190,23 @@ mod tests {
         assert_eq!(group_digits(1234567), "1,234,567");
         assert_eq!(plural(1, "file", "files"), "1 file");
         assert_eq!(plural(1200, "file", "files"), "1,200 files");
+    }
+
+    #[test]
+    fn pasted_text_gives_only_full_paths() {
+        let text = "\"C:\\Temp\\a b.txt\"\r\nD:/x/y.pdf\n  E:\\folder  \nhello world\nrelative\\file.txt\n\\\\nas\\share\\f\nC:\n";
+        let paths = paths_from_text(text);
+        assert_eq!(
+            paths,
+            [
+                PathBuf::from("C:\\Temp\\a b.txt"),
+                PathBuf::from("D:/x/y.pdf"),
+                PathBuf::from("E:\\folder"),
+                PathBuf::from("\\\\nas\\share\\f"),
+            ]
+        );
+        assert!(paths_from_text("just some words").is_empty());
+        assert!(paths_from_text("").is_empty());
     }
 
     #[test]

@@ -4,6 +4,7 @@
 use crate::drives::{Disk, Media, Topology, Volume, VolumeKind};
 use crate::recycle::BinItem;
 use crate::report::{DeviceInfo, JobKind, Outcome, Report};
+use crate::schedule::{Schedule, What, When};
 use crate::shred::{ItemKind, ItemResult, ItemStatus};
 use std::path::PathBuf;
 
@@ -127,6 +128,13 @@ pub fn list_items() -> Vec<DemoItem> {
             18 * GB + 412 * MB,
         ),
         item("D:\\Exports\\customers-2021.csv", false, 1, 312 * MB),
+        // A Kurdish name: drawn joined and right to left, as in Explorer.
+        item(
+            "D:\\بەڵگەنامەکان\\ڕاپۆرتی ساڵانە 2023.docx",
+            false,
+            1,
+            1_840_112,
+        ),
         item("E:\\Photos\\Private", true, 1932, 9 * GB + 610 * MB),
         item(
             "C:\\Users\\Alex\\Desktop\\passwords-old.txt",
@@ -155,6 +163,49 @@ pub fn list_items() -> Vec<DemoItem> {
         ),
     });
     items
+}
+
+/// Invented schedules for the Schedule page.
+pub fn schedules() -> Vec<Schedule> {
+    let make = |id: &str, what: What, when: When, hour: u8, method: &str, enabled: bool| Schedule {
+        id: id.into(),
+        what,
+        when,
+        hour,
+        minute: 0,
+        method: method.into(),
+        enabled,
+        created: "2026-09-02 18:20:11".into(),
+        exe: String::new(),
+    };
+    vec![
+        make(
+            "5c01d7aa",
+            What::RecycleBin,
+            When::Weekly { day: 6 },
+            3,
+            "random",
+            true,
+        ),
+        make(
+            "8e44b012",
+            What::Contents {
+                folder: PathBuf::from("D:\\Scans\\To destroy"),
+            },
+            When::Daily,
+            23,
+            "dod",
+            true,
+        ),
+        make(
+            "19af3c60",
+            What::FreeSpace { letter: 'E' },
+            When::Monthly { day: 1 },
+            2,
+            "zero",
+            false,
+        ),
+    ]
 }
 
 pub fn bin_items() -> Vec<BinItem> {
@@ -248,7 +299,9 @@ pub fn finished_report() -> Report {
         method: "Random (1 pass)".into(),
         passes: vec!["random".into()],
         outcome: Outcome::Problems,
-        verification: "Every file was read back after the last pass: 29.6 GB checked".into(),
+        verification:
+            "Passed: 2,149 files read back after the last pass and matched (29.6 GB checked)".into(),
+        files_verified: 2149,
         verify_passed: Some(true),
         bytes_written: 29 * GB + 640 * MB,
         files: 2149,
@@ -318,6 +371,7 @@ pub fn finished_report() -> Report {
         errors: vec![],
         notes: vec![crate::jobs::SSD_FILE_NOTE.into()],
         device: None,
+        ..Default::default()
     }
 }
 
@@ -386,7 +440,10 @@ pub fn reports() -> Vec<Report> {
     bin.bytes_written = 3 * 412 * MB;
     bin.files = 46;
     bin.folders = 3;
-    bin.verification = "Every file was read back after the last pass: 412 MB checked".into();
+    bin.verification =
+        "Passed: 46 files read back after the last pass and matched (412 MB checked)".into();
+    bin.files_verified = 46;
+    bin.schedule = "Shred the Recycle Bin, every sunday at 03:00 [5c01d7aa]".into();
     bin.verify_passed = Some(true);
 
     let mut stick = base(

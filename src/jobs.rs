@@ -28,6 +28,9 @@ pub enum Job {
     Disk { number: u32 },
     /// A disk image file, overwritten like a device (its size is kept).
     Image { path: PathBuf },
+    /// Everything inside a folder; the folder itself stays. What is inside is
+    /// looked up when the job runs, which is what a schedule needs.
+    Contents { folder: PathBuf },
 }
 
 #[derive(Clone, Debug)]
@@ -66,6 +69,42 @@ impl JobOptions {
 }
 
 pub const SSD_FILE_NOTE: &str = "This is flash storage (SSD, USB stick or memory card). Flash drives move data around internally (wear levelling), so overwriting a file cannot guarantee that every old copy of its data is gone. For certainty, keep the drive encrypted, or erase the whole drive with the manufacturer's secure erase.";
+/// Advice for a job on flash storage, in plain words: whether TRIM will clean
+/// up after the files, and that extra passes only wear the drive.
+/// `windows_trim` is `None` when the Windows setting could not be read.
+pub fn flash_advice(
+    media: Media,
+    drive_trim: bool,
+    windows_trim: Option<bool>,
+    passes: usize,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    if !media.is_flash() {
+        return out;
+    }
+    if passes > 1 {
+        out.push(format!(
+            "The chosen algorithm writes {passes} passes. On flash storage more passes add wear and no security: one random pass does everything overwriting can do."
+        ));
+    }
+    if drive_trim {
+        match windows_trim {
+            Some(true) => out.push(
+                "This drive supports TRIM and Windows has TRIM switched on: when the files are deleted, the drive is told to discard their old blocks, which is what really clears flash memory.".into(),
+            ),
+            Some(false) => out.push(
+                "This drive supports TRIM, but TRIM is switched off in Windows, so the drive is never told to discard deleted blocks. An administrator can switch it on with: fsutil behavior set DisableDeleteNotify 0".into(),
+            ),
+            None => {}
+        }
+    } else if media == Media::Flash {
+        out.push(
+            "USB sticks and memory cards usually have no TRIM. To be sure about such a drive, wipe the whole drive rather than single files.".into(),
+        );
+    }
+    out
+}
+
 pub const SSD_DEVICE_NOTE: &str = "This is flash storage. Every address the drive shows to Windows was overwritten, but an SSD keeps spare areas that no program can reach. To retire an SSD, use the manufacturer's secure erase (or the firmware's sanitize command), or encrypt the whole drive first and then wipe it.";
 
 impl Job {
@@ -77,6 +116,7 @@ impl Job {
             Job::Volume { .. } => JobKind::Volume,
             Job::Disk { .. } => JobKind::Disk,
             Job::Image { .. } => JobKind::Image,
+            Job::Contents { .. } => JobKind::Files,
         }
     }
 
@@ -100,8 +140,42 @@ impl Job {
                 .map(|d| d.title())
                 .unwrap_or_else(|| format!("Disk {number}")),
             Job::Image { path } => display_path(path),
+            Job::Contents { folder } => format!("Contents of {}", display_path(folder)),
         }
     }
+}
+
+/// What is directly inside `folder`, for a [`Job::Contents`]. The folder
+/// itself must be an ordinary folder that the safety rules allow to be
+/// shredded; a link is refused rather than followed.
+pub fn contents_of(guard: &Guard, folder: &std::path::Path) -> Result<Vec<PathBuf>, Fail> {
+    let abs = std::path::absolute(folder).unwrap_or_else(|_| folder.to_path_buf());
+    guard.check_path(&abs)?;
+    if safety::is_link(&abs) {
+        return Err(Fail::Refused(
+            "Refused: the folder is a link, and links are never followed.".into(),
+        ));
+    }
+    let meta = std::fs::symlink_metadata(crate::util::long_path(&abs)).map_err(|e| {
+        Fail::Error(format!(
+            "{}: {}",
+            display_path(&abs),
+            crate::core::io_message(&e)
+        ))
+    })?;
+    if !meta.is_dir() {
+        return Err(Fail::Refused(format!(
+            "Refused: {} is not a folder.",
+            display_path(&abs)
+        )));
+    }
+    let mut children: Vec<PathBuf> = std::fs::read_dir(crate::util::long_path(&abs))
+        .map_err(|e| Fail::Error(crate::core::io_message(&e)))?
+        .flatten()
+        .map(|e| abs.join(e.file_name()))
+        .collect();
+    children.sort();
+    Ok(children)
 }
 
 fn media_text(m: Media) -> String {
@@ -151,12 +225,19 @@ fn run_files(
             report.problems = s.problems;
             report.bytes_written = s.bytes_written;
             report.items_not_listed = s.items_not_listed;
+            report.hard_linked = s.hard_linked;
             if shred_opts.verify && !opts.dry_run {
-                report.verification = format!(
-                    "Every file was read back after the last pass: {} checked",
-                    human_size(s.bytes_verified)
-                );
+                report.files_verified = s.files_verified;
+                report.files_mismatched = s.files_mismatched;
+                report.verification =
+                    verification_line(s.files_verified, s.files_mismatched, s.bytes_verified);
                 report.verify_passed = Some(s.bytes_mismatched == 0);
+            }
+            if s.hard_linked > 0 {
+                report.notes.push(format!(
+                    "{} had further names elsewhere on the drive (hard links). The data they share was overwritten, so those other names now lead to empty files; delete them too if you no longer need them.",
+                    plural(s.hard_linked, "file", "files")
+                ));
             }
             let nothing_done = s.files + s.folders + s.links == 0;
             let all_refused = s.problems > 0
@@ -176,12 +257,40 @@ fn run_files(
             } else {
                 Outcome::Completed
             };
-            if paths.iter().any(|p| topo.media_of(p).is_flash()) && s.files > 0 {
+            if s.files > 0 && !opts.dry_run {
+                if let Some(p) = paths.iter().find(|p| topo.media_of(p).is_flash()) {
+                    report.notes.push(SSD_FILE_NOTE.into());
+                    report.notes.extend(flash_advice(
+                        topo.media_of(p),
+                        topo.trim_of(p),
+                        crate::drives::windows_trim_enabled(),
+                        opts.method.passes.len(),
+                    ));
+                }
+            } else if paths.iter().any(|p| topo.media_of(p).is_flash()) && s.files > 0 {
                 report.notes.push(SSD_FILE_NOTE.into());
             }
             report.items = s.items;
         }
         Err(f) => apply_fail(report, f),
+    }
+}
+
+/// One sentence on what reading the files back showed.
+pub fn verification_line(matched: u64, mismatched: u64, bytes: u64) -> String {
+    if mismatched == 0 {
+        format!(
+            "Passed: {} read back after the last pass and matched ({} checked)",
+            plural(matched, "file", "files"),
+            human_size(bytes)
+        )
+    } else {
+        format!(
+            "FAILED: {} did not match when read back; {} matched ({} checked)",
+            plural(mismatched, "file", "files"),
+            plural(matched, "file", "files"),
+            human_size(bytes)
+        )
     }
 }
 
@@ -409,6 +518,26 @@ pub fn run_with(
                 }
             }
         },
+        Job::Contents { folder } => match contents_of(guard, folder) {
+            Err(f) => apply_fail(&mut report, f),
+            Ok(children) if children.is_empty() => {
+                report.outcome = if opts.dry_run {
+                    Outcome::DryRun
+                } else {
+                    Outcome::Completed
+                };
+                report
+                    .notes
+                    .push("The folder was already empty: there was nothing to shred.".into());
+            }
+            Ok(children) => {
+                run_files(&children, guard, topo, opts, ctl, progress, &mut report);
+                report.notes.push(
+                    "Only what was inside the folder was shredded; the folder itself was kept."
+                        .into(),
+                );
+            }
+        },
         Job::Image { path } => {
             let abs = std::path::absolute(path).unwrap_or_else(|_| path.clone());
             match guard.check_path(&abs) {
@@ -503,6 +632,132 @@ mod tests {
             dry.dry_run = true;
             assert_eq!(go(&job, &dry).outcome, Outcome::Refused, "{job:?}");
         }
+    }
+
+    #[test]
+    fn contents_job_empties_a_folder_and_keeps_it() {
+        let dir = std::env::temp_dir().join(format!("shredforge-contents-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let folder = dir.join("Scans");
+        std::fs::create_dir_all(folder.join("old")).unwrap();
+        std::fs::write(folder.join("a.pdf"), vec![7u8; 5000]).unwrap();
+        std::fs::write(folder.join("old").join("b.pdf"), vec![7u8; 100]).unwrap();
+        let outside = dir.join("keep.txt");
+        std::fs::write(&outside, b"keep").unwrap();
+        let job = Job::Contents {
+            folder: folder.clone(),
+        };
+        assert_eq!(job.kind(), JobKind::Files);
+        assert!(!job.needs_admin());
+
+        let mut dry = opts("zero");
+        dry.dry_run = true;
+        let r = go(&job, &dry);
+        assert_eq!((r.outcome, r.files, r.folders), (Outcome::DryRun, 2, 1));
+        assert!(folder.join("a.pdf").exists());
+
+        let r = go(&job, &opts("zero"));
+        assert_eq!(r.outcome, Outcome::Completed, "{:?}", r.items);
+        assert_eq!((r.files, r.folders), (2, 1));
+        assert!(folder.exists(), "the folder itself stays");
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+        assert_eq!(std::fs::read(&outside).unwrap(), b"keep");
+        assert!(r.notes.iter().any(|n| n.contains("folder itself was kept")));
+
+        // Empty now: a clean, uneventful run.
+        let r = go(&job, &opts("zero"));
+        assert_eq!((r.outcome, r.files), (Outcome::Completed, 0));
+        assert!(r.notes[0].contains("already empty"));
+
+        // A file, a missing folder and a protected folder are not accepted.
+        let r = go(
+            &Job::Contents {
+                folder: outside.clone(),
+            },
+            &opts("zero"),
+        );
+        assert_eq!(r.outcome, Outcome::Refused);
+        assert_eq!(std::fs::read(&outside).unwrap(), b"keep");
+        let r = go(
+            &Job::Contents {
+                folder: dir.join("nope"),
+            },
+            &opts("zero"),
+        );
+        assert_eq!(r.outcome, Outcome::Failed);
+        let guard = Guard::new(&GuardPaths {
+            windows: Some(dir.clone()),
+            ..Default::default()
+        });
+        std::fs::write(folder.join("c.txt"), b"c").unwrap();
+        let r = run_with(
+            &job,
+            &opts("zero"),
+            &guard,
+            &test_topology(),
+            &Control::new(),
+            &mut |_| {},
+        );
+        assert_eq!(r.outcome, Outcome::Refused);
+        assert!(folder.join("c.txt").exists());
+        // Drive roots are never a "folder to empty".
+        let r = go(
+            &Job::Contents {
+                folder: PathBuf::from("C:\\"),
+            },
+            &opts("zero"),
+        );
+        assert_eq!(r.outcome, Outcome::Refused);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn file_jobs_report_verification_and_hard_links() {
+        let dir =
+            std::env::temp_dir().join(format!("shredforge-verify-job-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = dir.join("a.bin");
+        std::fs::write(&a, vec![1u8; 9000]).unwrap();
+        let b = dir.join("b.bin");
+        std::fs::write(&b, vec![1u8; 1000]).unwrap();
+        let twin = dir.join("twin.bin");
+        std::fs::hard_link(&b, &twin).unwrap();
+        let mut o = opts("random");
+        o.verify_files = true;
+        let r = go(&Job::Files(vec![a, b]), &o);
+        assert_eq!(r.outcome, Outcome::Completed);
+        assert_eq!((r.files_verified, r.files_mismatched), (2, 0));
+        assert_eq!(r.verify_passed, Some(true));
+        assert!(
+            r.verification.starts_with("Passed: 2 files"),
+            "{}",
+            r.verification
+        );
+        assert_eq!(r.hard_linked, 1);
+        assert!(r.notes.iter().any(|n| n.contains("hard links")));
+        let text = r.to_text();
+        assert!(text.contains("Files read back and matched"));
+        assert!(text.contains("Files with other names (hard links)"));
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        assert!(verification_line(3, 1, 10).starts_with("FAILED: 1 file did not match"));
+    }
+
+    #[test]
+    fn flash_advice_is_plain_and_only_for_flash() {
+        assert!(flash_advice(Media::Hdd, false, Some(true), 35).is_empty());
+        assert!(flash_advice(Media::Unknown, true, Some(true), 35).is_empty());
+        let a = flash_advice(Media::Ssd, true, Some(true), 1);
+        assert_eq!(a.len(), 1);
+        assert!(a[0].contains("TRIM switched on"));
+        let a = flash_advice(Media::Ssd, true, Some(false), 35);
+        assert_eq!(a.len(), 2);
+        assert!(a[0].contains("35 passes"));
+        assert!(a[1].contains("DisableDeleteNotify 0"));
+        assert!(flash_advice(Media::Ssd, true, None, 1).is_empty());
+        let a = flash_advice(Media::Flash, false, Some(true), 1);
+        assert!(a[0].contains("USB sticks"));
     }
 
     #[test]

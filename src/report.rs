@@ -106,6 +106,13 @@ pub struct Report {
     pub errors: Vec<String>,
     pub notes: Vec<String>,
     pub device: Option<DeviceInfo>,
+    /// Files whose last pass was read back and matched / did not match.
+    pub files_verified: u64,
+    pub files_mismatched: u64,
+    /// Files that had further names (hard links) elsewhere.
+    pub hard_linked: u64,
+    /// The schedule that started the job, if one did.
+    pub schedule: String,
 }
 
 impl Report {
@@ -186,6 +193,22 @@ impl Report {
             if self.streams > 0 {
                 v.push(("Alternate data streams", group_digits(self.streams)));
             }
+            if self.files_verified + self.files_mismatched > 0 {
+                v.push((
+                    "Files read back and matched",
+                    format!(
+                        "{} of {}",
+                        group_digits(self.files_verified),
+                        group_digits(self.files_verified + self.files_mismatched)
+                    ),
+                ));
+            }
+            if self.hard_linked > 0 {
+                v.push((
+                    "Files with other names (hard links)",
+                    group_digits(self.hard_linked),
+                ));
+            }
             v.push(("Problems", group_digits(self.problems)));
         }
         if let Some(d) = &self.device {
@@ -207,6 +230,9 @@ impl Report {
             if !d.volumes.is_empty() {
                 v.push(("Volumes on it", d.volumes.join(", ")));
             }
+        }
+        if !self.schedule.is_empty() {
+            v.push(("Started by schedule", self.schedule.clone()));
         }
         v.push(("Report id", self.id.clone()));
         v.push(("Program", self.program.clone()));

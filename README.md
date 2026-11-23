@@ -13,7 +13,7 @@ Shred files, folders, free space, whole partitions and whole disks, from the app
   <img alt="Platform" src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?style=for-the-badge&logo=windows11&logoColor=white" />
   <img alt="Rust" src="https://img.shields.io/badge/Rust-stable-B7410E?style=for-the-badge&logo=rust&logoColor=white" />
   <img alt="License" src="https://img.shields.io/badge/License-MIT-E0294A?style=for-the-badge" />
-  <img alt="EXE size" src="https://img.shields.io/badge/EXE-4.7%20MB-FF7A1A?style=for-the-badge" />
+  <img alt="EXE size" src="https://img.shields.io/badge/EXE-4.6%20MB-FF7A1A?style=for-the-badge" />
 </p>
 
 <p>
@@ -21,7 +21,8 @@ Shred files, folders, free space, whole partitions and whole disks, from the app
   <img alt="Right-click menu" src="https://img.shields.io/badge/Explorer-right--click%20menu-FF7A1A?style=flat-square" />
   <img alt="Setup and portable" src="https://img.shields.io/badge/setup%20%2B%20portable-no%20runtimes-10C98F?style=flat-square" />
   <img alt="No telemetry" src="https://img.shields.io/badge/telemetry-none-10C98F?style=flat-square" />
-  <img alt="Tests" src="https://img.shields.io/badge/tests-78%20passing-10C98F?style=flat-square" />
+  <img alt="Tests" src="https://img.shields.io/badge/tests-100%20passing-10C98F?style=flat-square" />
+  <img alt="Version" src="https://img.shields.io/badge/version-1.1.0-FF7A1A?style=flat-square" />
   <img alt="Made by Zheer Khalid" src="https://img.shields.io/badge/made%20by-Zheer%20Khalid-FF5A4E?style=flat-square" />
 </p>
 
@@ -31,6 +32,7 @@ Shred files, folders, free space, whole partitions and whole disks, from the app
 [**Download**](#-download) ·
 [**Safety**](#%EF%B8%8F-safety) ·
 [**Limits**](#-what-shredding-can-and-cannot-do) ·
+[**Changelog**](CHANGELOG.md) ·
 [**Developer**](#-developer)
 
 <img src="docs/screenshots/shred.png" alt="ShredForge main window" width="900" />
@@ -40,7 +42,7 @@ Shred files, folders, free space, whole partitions and whole disks, from the app
 ---
 
 > [!WARNING]
-> **Shredding cannot be undone.** There is no Recycle Bin and no recovery afterwards. Whole-partition and whole-disk wipes in this first release have been tested on disk image files only, not yet on physical drives. Check the confirmation carefully before you continue.
+> **Shredding cannot be undone.** There is no Recycle Bin and no recovery afterwards. Whole-partition and whole-disk wipes have been tested on disk image files only, not yet on physical drives. Check the confirmation carefully before you continue.
 
 ## ✨ Features
 
@@ -49,11 +51,13 @@ Shred files, folders, free space, whole partitions and whole disks, from the app
 <td width="50%" valign="top">
 
 ### 📄 Files and folders
-- Drag and drop, or pick files and folders
+- Drag and drop, pick, or paste copied paths (Ctrl+V)
+- A small always-on-top window to drop files on (Ctrl+M)
 - Overwrites the data in place, then the file's slack space and alternate data streams
 - Renames to random names, resets dates and truncates before deleting
 - Folders are handled recursively; links are removed, never followed
 - Read-only, hidden and long-path files are handled; files in use are reported
+- Kurdish, Arabic, Persian and Hebrew names are shown correctly
 
 </td>
 <td width="50%" valign="top">
@@ -92,6 +96,7 @@ Shred files, folders, free space, whole partitions and whole disks, from the app
 
 ### 🧾 Reports
 - An erasure report for every job: what, algorithm, passes, verification, time, errors
+- Says how many files were read back and matched
 - Text, HTML and JSON
 - History page inside the app
 
@@ -101,8 +106,29 @@ Shred files, folders, free space, whole partitions and whole disks, from the app
 ### ⌨️ Command line
 - `ShredForge.exe --shred <paths> --method <name>`
 - `--dry-run` shows what would happen without touching anything
+- `--shred-contents <folder>` empties a folder for good
 - `--list-methods`, `--list-drives`, `--report`
 - Exit codes for scripts
+
+</td>
+</tr>
+<tr>
+<td valign="top">
+
+### ⏰ Schedule
+- Let Windows shred the Recycle Bin, wipe free space or empty one folder every day, week or month
+- Runs even when ShredForge is closed; a missed run starts as soon as possible
+- You confirm once when you create it; every run leaves a report
+- Whole drives can never be scheduled
+
+</td>
+<td valign="top">
+
+### 💡 SSD aware
+- Labels SSDs and USB sticks and says what overwriting can and cannot do there
+- Tells you whether TRIM is available and switched on
+- Warns when a multi-pass algorithm would only wear a flash drive
+- Links to "Optimise drives" for a fresh TRIM
 
 </td>
 </tr>
@@ -150,6 +176,10 @@ Each is implemented with its commonly cited pass sequence. Where published sourc
 <td width="50%" align="center"><b>Free space</b><br><img src="docs/screenshots/freespace.png" alt="Free space wipe" /></td>
 </tr>
 <tr>
+<td width="50%" align="center"><b>Schedule</b><br><img src="docs/screenshots/schedule.png" alt="Schedule" /></td>
+<td width="50%" align="center"><b>New schedule</b><br><img src="docs/screenshots/schedule-new.png" alt="New schedule" /></td>
+</tr>
+<tr>
 <td width="50%" align="center"><b>Reports</b><br><img src="docs/screenshots/reports.png" alt="Reports" /></td>
 <td width="50%" align="center"><b>Light theme</b><br><img src="docs/screenshots/light-theme.png" alt="Light theme" /></td>
 </tr>
@@ -165,7 +195,9 @@ Get it from the [**latest release**](https://github.com/zheerkhalid/shredforge/r
 |---|---|
 | `ShredForge-Setup.exe` | Per-user installer with the right-click menu, shortcuts and an uninstaller |
 | `ShredForge-x.y.z-portable-x64.zip` | Portable: unzip and run. The right-click menu can be added from Settings |
-| `ShredForge.exe` | The bare 4.7 MB EXE |
+| `ShredForge.exe` | The bare 4.6 MB EXE |
+
+What changed in each version is in the [**changelog**](CHANGELOG.md).
 
 ShredForge runs without administrator rights for files and folders. It asks for them only when a job needs raw access to a volume or disk.
 
@@ -179,6 +211,7 @@ A shredder should be hard to misuse, so these are enforced in the engine as well
 - **If the Windows disk cannot be identified, every disk wipe is refused.**
 - **Links are never followed.** A junction or symbolic link is removed; its target is left alone.
 - **Dry run and demo mode** let you see what would happen first.
+- **Schedules cannot touch whole drives**, and a schedule you removed or switched off can no longer do anything, even if its Windows task were left behind.
 
 ## 📌 What shredding can and cannot do
 
@@ -186,7 +219,8 @@ A shredder should be hard to misuse, so these are enforced in the engine as well
 - **SSDs and USB flash drives:** the drive moves data around internally, so overwriting a single file cannot guarantee every old copy is gone. ShredForge labels such drives and says so. For a whole SSD, the manufacturer's secure erase, or encrypting the drive and then wiping it, is more thorough.
 - **Copies elsewhere** are not touched: backups, cloud-synced copies, shadow copies, and fragments in the file system journal.
 - **Files in use** are reported and skipped. They can be offered again at your next sign-in.
-- **Hard-linked, compressed, sparse and encrypted (EFS) files** get a warning in the report rather than special handling.
+- **Hard-linked, compressed, sparse and encrypted (EFS) files** get a warning in the report rather than special handling. A file's second name (hard link) is left behind as an empty file.
+- **Scheduled jobs** run without asking each time. They are limited to the Recycle Bin, free space and the contents of one folder, and they need the PC to be on and you to be signed in.
 
 More detail in [`docs/HOW-IT-WORKS.md`](docs/HOW-IT-WORKS.md).
 
@@ -206,6 +240,7 @@ cargo test
 |---|---|
 | `ShredForge.exe --demo` | Invented drives and files; nothing destructive can run |
 | `ShredForge.exe --shred <paths> --dry-run` | Report what would be shredded, without touching anything |
+| `ShredForge.exe --shred-contents <folder> --yes` | Shred everything inside a folder; the folder stays |
 | `ShredForge.exe --list-methods` | List the algorithms |
 | `ShredForge.exe --selftest` | Shred generated files in a temp folder and wipe an image file, then prove the old bytes are gone |
 
@@ -216,6 +251,7 @@ src/
   safety.rs        the refusal rules
   device.rs/raw.rs block-device wiping and verification
   freespace.rs     free space wipe
+  schedule.rs      scheduled jobs (Windows Task Scheduler)
   context_menu.rs  the Explorer menu
   report.rs        erasure reports
   ui/              the egui interface

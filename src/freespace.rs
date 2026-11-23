@@ -120,6 +120,32 @@ pub fn has_leftovers(root: &Path) -> bool {
         .unwrap_or(false)
 }
 
+/// Switches NTFS compression on or off for a folder; files created in it
+/// afterwards follow. The temporary folder must not be compressed: on a
+/// compressed drive a pass of zeros would take up no room at all, so the free
+/// space would never be filled, let alone overwritten.
+pub(crate) fn set_compression(dir: &Path, on: bool) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FSCTL_SET_COMPRESSION: u32 = 0x0009_C040;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    let Ok(folder) = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(long_path(dir))
+    else {
+        return false;
+    };
+    let format: u16 = if on { 1 } else { 0 };
+    crate::drives::ioctl(
+        &folder,
+        FSCTL_SET_COMPRESSION,
+        &format.to_le_bytes(),
+        &mut [],
+    )
+    .is_ok()
+}
+
 /// Fills the free space of the volume that holds `root` and releases it again.
 pub fn wipe_free_space(
     root: &Path,
@@ -158,6 +184,9 @@ pub fn wipe_free_space(
             io_message(&e)
         ))
     })?;
+
+    // Best effort; file systems without compression simply say no.
+    set_compression(&temp.path, false);
 
     let result = fill(&temp.path, opts, ctl, progress, &mut p, &mut out);
     out.cleaned_up = temp.remove();
@@ -397,6 +426,41 @@ mod tests {
         );
         assert!(phases.contains(&"Filling free space".to_string()));
         assert!(phases.contains(&"Filling the file table".to_string()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_temporary_folder_is_never_compressed() {
+        use std::os::windows::fs::MetadataExt;
+        const COMPRESSED: u32 = 0x800;
+        let dir = temp("compression");
+        if !set_compression(&dir, true) {
+            // This file system has no compression: nothing to guard against.
+            std::fs::remove_dir_all(&dir).unwrap();
+            return;
+        }
+        let attrs = |p: &Path| std::fs::metadata(p).unwrap().file_attributes();
+        assert_ne!(attrs(&dir) & COMPRESSED, 0);
+        // A folder made inside a compressed one starts out compressed…
+        let inner = dir.join("ShredForge-wipe-test");
+        std::fs::create_dir(&inner).unwrap();
+        assert_ne!(attrs(&inner) & COMPRESSED, 0);
+        // …until it is switched off, and then its files are stored as written.
+        assert!(set_compression(&inner, false));
+        assert_eq!(attrs(&inner) & COMPRESSED, 0);
+        let file = inner.join("fill-00000.bin");
+        std::fs::write(&file, vec![0u8; 256 * 1024]).unwrap();
+        assert_eq!(attrs(&file) & COMPRESSED, 0);
+        // The whole wipe still fills its quota with zeros and cleans up.
+        let out = wipe_free_space(
+            &dir,
+            &opts("zero", 1024 * 1024, None),
+            &Control::new(),
+            &mut |_| {},
+        )
+        .unwrap();
+        assert_eq!(out.bytes_filled, 1024 * 1024);
+        assert!(out.cleaned_up);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

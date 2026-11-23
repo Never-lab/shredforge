@@ -182,6 +182,14 @@ impl Topology {
             .unwrap_or(Media::Unknown)
     }
 
+    /// Whether the drive under a path accepts TRIM.
+    pub fn trim_of(&self, path: &std::path::Path) -> bool {
+        crate::util::drive_letter(path)
+            .and_then(|l| self.volume(l))
+            .map(|v| v.trim)
+            .unwrap_or(false)
+    }
+
     /// Reads the real layout of this PC.
     pub fn real() -> Topology {
         let system_letter = std::env::var("SystemRoot")
@@ -541,6 +549,30 @@ fn read_disk(number: u32) -> Option<Disk> {
     Some(d)
 }
 
+/// Whether Windows sends TRIM to drives when files are deleted (the
+/// `DisableDeleteNotify` setting of `fsutil behavior`). `None` when the
+/// setting cannot be read. Read-only.
+pub fn windows_trim_enabled() -> Option<bool> {
+    if crate::core::is_demo() {
+        return Some(true);
+    }
+    let key = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE)
+        .open_subkey_with_flags(
+            "SYSTEM\\CurrentControlSet\\Control\\FileSystem",
+            winreg::enums::KEY_READ,
+        )
+        .ok()?;
+    // Absent means the default, which is "TRIM on".
+    Some(trim_setting_means_on(
+        key.get_value::<u32, _>("DisableDeleteNotification").ok(),
+    ))
+}
+
+/// `DisableDeleteNotification`: 0 or absent = TRIM on, anything else = off.
+pub(crate) fn trim_setting_means_on(value: Option<u32>) -> bool {
+    value.unwrap_or(0) == 0
+}
+
 /// The cluster size of the volume that holds `root` (`C:\`), or 4096.
 pub fn cluster_size(root: &std::path::Path) -> u64 {
     let w = crate::util::wide_path(root);
@@ -633,6 +665,21 @@ mod tests {
         assert_eq!(classify_media(None, false, 12, false), Media::Flash);
         assert_eq!(classify_media(None, false, 11, false), Media::Unknown);
         assert!(Media::Ssd.is_flash() && Media::Flash.is_flash() && !Media::Hdd.is_flash());
+    }
+
+    #[test]
+    fn trim_setting_and_lookup() {
+        assert!(trim_setting_means_on(None));
+        assert!(trim_setting_means_on(Some(0)));
+        assert!(!trim_setting_means_on(Some(1)));
+        // Reading the real setting never fails loudly.
+        let _ = windows_trim_enabled();
+        let t = test_topology();
+        assert!(!t.trim_of(std::path::Path::new("Q:\\nowhere")));
+        for v in &t.volumes {
+            let p = format!("{}:\\x", v.letter);
+            assert_eq!(t.trim_of(std::path::Path::new(&p)), v.trim);
+        }
     }
 
     #[test]

@@ -31,7 +31,8 @@ For every file, in this order:
    the old name is overwritten in the folder's records.
 8. The file is deleted.
 
-Folders are emptied first, then renamed and removed the same way.
+Folders are emptied first; then their dates are reset, and they are renamed
+and removed the same way.
 
 **Links are never followed.** If a folder contains a junction or a symbolic
 link, the link is removed and whatever it points to is left alone.
@@ -104,7 +105,8 @@ names it honestly:
 
 **Free space wipe** fills the free space of a volume with temporary files
 (inside a `ShredForge-wipe-…` folder), rewrites them once per further pass,
-and deletes them. Files you deleted earlier the ordinary way are then gone.
+and deletes them. The folder is kept uncompressed even on a compressed drive,
+so that a pass of zeros really takes up the space. Files you deleted earlier the ordinary way are then gone.
 Optionally thousands of tiny files are created as well: the contents of very
 small files live inside the NTFS file table, and this reuses those records.
 The temporary folder is removed whether the job finishes, fails or is
@@ -153,6 +155,11 @@ location, the drive writes to fresh cells and retires the old ones later
 - **TRIM helps.** On an SSD with TRIM, Windows tells the drive which blocks
   are free, and most drives then return nothing for them. "Optimise drives"
   in Windows sends TRIM for all free space again; ShredForge links to it.
+  The confirmation says whether the drive supports TRIM and whether Windows
+  has it switched on. If it is off, an administrator can switch it on with
+  `fsutil behavior set DisableDeleteNotify 0`.
+- **More passes do not help on flash.** They only wear the drive. ShredForge
+  says so when you pick a multi-pass algorithm for an SSD or USB stick.
 - **To retire a whole SSD**, use the manufacturer's secure erase tool (or the
   firmware's sanitize command), or keep the drive encrypted from day one
   (BitLocker) so that wiping it only has to destroy the key. A full overwrite
@@ -185,12 +192,37 @@ ShredForge destroys what you point it at. It does not know about:
   ShredForge notes this in the report; a free space wipe afterwards deals
   with it.
 - **Hard links**: if a file has a second name elsewhere, both names share
-  the same data, and that data is overwritten.
+  the same data, and that data is overwritten. The other name stays behind as
+  an empty file; the report tells you when this happened.
 
 If all of that matters for what you are protecting, the reliable order is:
 encrypt the drive, shred what you no longer need, wipe free space now and
 then, and wipe (or securely erase) the whole drive before it leaves your
 hands.
+
+## Schedules
+
+The Schedule page creates jobs that Windows starts by itself: every day,
+every week or every month, at a time you choose, whether ShredForge is open
+or not. Three kinds of job can be scheduled: shredding the Recycle Bin,
+wiping the free space of a volume, and shredding everything inside one
+folder (the folder itself stays). Whole volumes and disks cannot.
+
+A scheduled job does not ask each time, which is the point of it. You
+confirm once, when you create the schedule (for a folder, by typing SHRED).
+What it means in practice:
+
+- Each schedule is one task in Windows Task Scheduler, for your account
+  only and with ordinary rights. The task only names the schedule; what the
+  job does is read from ShredForge's own list when it runs. Remove or switch
+  off the schedule in ShredForge and the task can no longer do anything.
+- Every safety rule above applies to every run.
+- Every run leaves a report on the Reports page, marked with its schedule.
+- The PC must be on and you must be signed in. A run that was missed starts
+  as soon as possible afterwards.
+- Uninstalling ShredForge removes its tasks. If you use the portable copy
+  and delete it, remove your schedules first (or run
+  `ShredForge.exe --remove-schedules`).
 
 ## Reports
 
@@ -206,6 +238,7 @@ where the limits are.
 
 ```
 ShredForge.exe --shred <paths...> [--method <name>] [--verify] [--yes]
+ShredForge.exe --shred-contents <folder> --yes
 ShredForge.exe --recycle-bin --yes
 ShredForge.exe --free-space E: --yes
 ShredForge.exe --wipe-volume E: --confirm E:

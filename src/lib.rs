@@ -16,6 +16,7 @@ pub mod raw;
 pub mod recycle;
 pub mod report;
 pub mod safety;
+pub mod schedule;
 pub mod selftest;
 pub mod settings;
 pub mod shred;

@@ -270,6 +270,7 @@ impl Icon {
     pub const PAUSE: Icon = Icon("\u{E769}");
     pub const PLAY: Icon = Icon("\u{E768}");
     pub const STOP: Icon = Icon("\u{E71A}");
+    pub const CLOCK: Icon = Icon("\u{E823}");
 
     /// The glyph, or an empty string when the icon font is unavailable.
     pub fn glyph(self) -> &'static str {

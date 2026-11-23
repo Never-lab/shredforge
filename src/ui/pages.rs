@@ -133,8 +133,17 @@ impl App {
             )
         };
         let (mut add_files, mut add_folder, mut clear) = (false, false, false);
+        let mut mini = false;
         let has_items = !self.items.is_empty();
         Self::page_header(ui, "Files and folders", &subtitle, |ui| {
+            if widgets::ghost_button(ui, "Small window")
+                .on_hover_text(
+                    "Shrink ShredForge to a small window that stays on top, to drop files on (Ctrl+M)",
+                )
+                .clicked()
+            {
+                mini = true;
+            }
             if widgets::ghost_button(ui, &Icon::FOLDER.with("Add folder"))
                 .on_hover_text("Ctrl+Shift+O")
                 .clicked()
@@ -160,7 +169,7 @@ impl App {
                     Icon::SHRED,
                     p.accent,
                     "Nothing to shred yet",
-                    "Drag files and folders here, or right-click them in Explorer and choose \"Shred with ShredForge\". You will see the full list and confirm before anything is destroyed.",
+                    "Drag files and folders here, paste copied paths with Ctrl+V, or right-click them in Explorer and choose \"Shred with ShredForge\". You will see the full list and confirm before anything is destroyed.",
                 );
                 ui.vertical_centered(|ui| {
                     ui.add_space(6.0);
@@ -385,6 +394,9 @@ impl App {
         if clear {
             self.items.clear();
             self.selected = None;
+        }
+        if mini {
+            self.set_mini(&ctx, true);
         }
         if add_files {
             self.pick_files(&ctx);

@@ -3,7 +3,14 @@
 ; the Explorer menu entry is registered under HKCU by the program itself.
 
 #ifndef AppVersion
-  #define AppVersion "1.0.0"
+  #define AppVersion "1.1.0"
+#endif
+; Where cargo put the EXE and the icon (scripts\package.ps1 passes both).
+#ifndef ExeDir
+  #define ExeDir "..\target\release"
+#endif
+#ifndef IcoFile
+  #define IcoFile "..\target\shredforge.ico"
 #endif
 
 [Setup]
@@ -23,7 +30,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir=..\dist
 OutputBaseFilename=ShredForge-Setup
-SetupIconFile=..\target\shredforge.ico
+SetupIconFile={#IcoFile}
 UninstallDisplayIcon={app}\ShredForge.exe
 Compression=lzma2/ultra64
 SolidCompression=yes
@@ -40,7 +47,8 @@ Name: "contextmenu"; Description: "Add ""Shred with ShredForge"" to the Explorer
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
-Source: "..\target\release\ShredForge.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#ExeDir}\ShredForge.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\CHANGELOG.md"; DestDir: "{app}"; DestName: "CHANGELOG.txt"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 Source: "..\docs\HOW-IT-WORKS.md"; DestDir: "{app}"; DestName: "HOW-IT-WORKS.txt"; Flags: ignoreversion
 
@@ -57,6 +65,8 @@ Filename: "{app}\ShredForge.exe"; Parameters: "--register-menu"; Flags: runhidde
 Filename: "{app}\ShredForge.exe"; Description: "{cm:LaunchProgram,ShredForge}"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
+; Scheduled jobs must not outlive the program.
+Filename: "{app}\ShredForge.exe"; Parameters: "--remove-schedules"; Flags: runhidden; RunOnceId: "RemoveSchedules"
 ; Remove the menu entry however it was added (installer task or Settings).
 Filename: "{app}\ShredForge.exe"; Parameters: "--unregister-menu"; Flags: runhidden; RunOnceId: "ShredForgeMenu"
 

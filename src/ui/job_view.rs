@@ -128,9 +128,7 @@ impl App {
             widgets::divider(ui);
             ui.label(RichText::new("Working on").size(12.0).color(p.faint));
             ui.add_space(-6.0);
-            ui.add(
-                egui::Label::new(RichText::new(middle_elide(&pr.item, 110)).size(13.5)).truncate(),
-            );
+            widgets::line_label(ui, &middle_elide(&pr.item, 110), 13.5, p.text);
         });
         ui.add_space(10.0);
         if matches!(kind, JobKind::Files | JobKind::RecycleBin) {
@@ -324,10 +322,7 @@ impl App {
                                 );
                                 ui.vertical(|ui| {
                                     ui.spacing_mut().item_spacing.y = 0.0;
-                                    ui.add(
-                                        egui::Label::new(RichText::new(&i.path).size(13.5))
-                                            .truncate(),
-                                    );
+                                    widgets::line_label(ui, &i.path, 13.5, p.text);
                                     ui.add(
                                         egui::Label::new(
                                             RichText::new(&i.detail).size(12.5).color(p.muted),

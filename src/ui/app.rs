@@ -1,6 +1,7 @@
 //! Application state, background work plumbing and the window frame
 //! (header, navigation rail, dialogs, toasts).
 
+use super::pages3::ScheduleDraft;
 use super::theme::{self, pal, pal_ctx, regular, semibold, Icon};
 use super::widgets;
 use crate::cli::drive_root_letter;
@@ -11,6 +12,7 @@ use crate::method::{Method, HONEST_NOTE};
 use crate::recycle::BinItem;
 use crate::report::{JobKind, Report};
 use crate::safety::{self, Guard, GuardPaths};
+use crate::schedule::{self, Schedule};
 use crate::settings::Settings;
 use crate::sys::{self, InstanceLock};
 use crate::util::{display_path, group_digits, human_size, plural};
@@ -52,6 +54,7 @@ pub enum Tab {
     FreeSpace,
     Drives,
     Recycle,
+    Schedule,
     Reports,
     Methods,
     Settings,
@@ -114,6 +117,8 @@ pub struct Confirm {
     pub prompt: String,
     pub typed: String,
     pub button: String,
+    /// The job is on flash storage: `(type, the drive accepts TRIM)`.
+    pub flash: Option<(Media, bool)>,
 }
 
 pub struct Toast {
@@ -150,6 +155,14 @@ pub struct App {
     pub(super) report_open: usize,
     pub(super) custom_draft: String,
     pub(super) menu_status: context_menu::MenuStatus,
+    pub(super) schedules: Vec<Schedule>,
+    pub(super) schedule_draft: Option<ScheduleDraft>,
+    /// The window is in its small "drop files here" form.
+    pub(super) mini: bool,
+    /// Size and maximised state of the full window while it is small.
+    pub(super) full_window: Option<(egui::Vec2, bool)>,
+    /// Whether Windows sends TRIM when files are deleted, if known.
+    pub(super) windows_trim: Option<bool>,
 
     pub(super) running: Option<Running>,
     pub(super) done: Option<Report>,
@@ -279,6 +292,15 @@ impl App {
             } else {
                 crate::report::load_all(&app_dir.join("reports"))
             },
+            schedules: if demo {
+                demo::schedules()
+            } else {
+                schedule::load(&app_dir)
+            },
+            schedule_draft: None,
+            mini: false,
+            full_window: None,
+            windows_trim: crate::drives::windows_trim_enabled(),
             app_dir,
             demo,
             settings,
@@ -340,14 +362,56 @@ impl App {
             if options.recycle_bin {
                 app.tab = Tab::Recycle;
             }
+            if options.screenshot.is_none() {
+                app.repoint_schedules(&exe);
+            }
         }
         app.apply_view(options.view.as_deref().unwrap_or(""));
         app
     }
 
+    /// Scheduled tasks start a particular copy of ShredForge. If this copy
+    /// lives somewhere else (a portable folder that was moved), point the
+    /// tasks of the schedules that are switched on at this one.
+    fn repoint_schedules(&mut self, exe: &std::path::Path) {
+        let here = exe.to_string_lossy().into_owned();
+        let stale: Vec<Schedule> = self
+            .schedules
+            .iter()
+            .filter(|s| s.enabled && s.exe != here)
+            .cloned()
+            .collect();
+        if stale.is_empty() || here.is_empty() {
+            return;
+        }
+        for s in self.schedules.iter_mut().filter(|s| s.enabled) {
+            s.exe = here.clone();
+        }
+        let _ = schedule::save(&self.app_dir, &self.schedules);
+        let exe = exe.to_path_buf();
+        std::thread::spawn(move || {
+            for s in stale {
+                let _ = schedule::register(schedule::TASK_PREFIX, &s, &exe);
+            }
+        });
+    }
+
     /// Opens the page or dialog named on the command line.
     fn apply_view(&mut self, view: &str) {
         match view {
+            "schedule" => self.tab = Tab::Schedule,
+            "schedule-new" => {
+                self.tab = Tab::Schedule;
+                self.schedule_draft = Some(ScheduleDraft {
+                    kind: 2,
+                    folder: Some(PathBuf::from("D:\\Scans\\To destroy")),
+                    typed: "SHRED".into(),
+                    when: 0,
+                    hour: 23,
+                    ..Default::default()
+                });
+            }
+            "mini" => self.mini = true,
             "empty" => self.items.clear(),
             "freespace" | "free-space" => {
                 self.tab = Tab::FreeSpace;
@@ -592,6 +656,7 @@ impl App {
             typed: String::new(),
             button: "Shred permanently".into(),
             job: job.clone(),
+            flash: None,
         };
         match &job {
             Job::Files(paths) => {
@@ -613,6 +678,9 @@ impl App {
                         human_size(i.bytes.unwrap_or(0))
                     };
                     flash |= i.media.is_flash();
+                    if i.media.is_flash() && c.flash.is_none() {
+                        c.flash = Some((i.media, self.topo.trim_of(&i.path)));
+                    }
                     c.lines
                         .push(format!("{}  ({detail})", display_path(&i.path)));
                 }
@@ -715,6 +783,8 @@ impl App {
                     .push(("Storage type".into(), v.media.label().into()));
                 if v.media.is_flash() {
                     c.notes.push(crate::jobs::SSD_DEVICE_NOTE.into());
+                    // Whole-device wipes: only the advice about extra passes applies.
+                    c.flash = Some((Media::Ssd, false));
                 }
                 c.expect = Some(v.letter.to_string());
                 c.prompt = format!("Type the drive letter {} to confirm.", v.letter);
@@ -761,12 +831,13 @@ impl App {
                 ));
                 if d.media.is_flash() {
                     c.notes.push(crate::jobs::SSD_DEVICE_NOTE.into());
+                    c.flash = Some((Media::Ssd, false));
                 }
                 c.expect = Some(format!("DISK {}", d.number));
                 c.prompt = format!("Type DISK {} to confirm.", d.number);
                 c.button = format!("Wipe disk {}", d.number);
             }
-            Job::Image { .. } => return,
+            Job::Image { .. } | Job::Contents { .. } => return,
         }
         c.facts.insert(0, ("Algorithm".into(), method.name.clone()));
         self.confirm = Some(c);
@@ -936,7 +1007,11 @@ impl App {
     }
 
     fn dialog_open(&self) -> bool {
-        self.confirm.is_some() || self.picker.is_some() || self.about_open || self.welcome_open
+        self.confirm.is_some()
+            || self.picker.is_some()
+            || self.about_open
+            || self.welcome_open
+            || self.schedule_draft.is_some()
     }
 
     fn handle_keys(&mut self, ctx: &egui::Context) {
@@ -949,6 +1024,7 @@ impl App {
                 Key::Num5,
                 Key::Num6,
                 Key::Num7,
+                Key::Num8,
             ]
             .iter()
             .position(|k| i.modifiers.command && i.key_pressed(*k));
@@ -968,8 +1044,12 @@ impl App {
                 self.picker = None;
             } else if self.confirm.is_some() {
                 self.confirm = None;
+            } else if self.schedule_draft.is_some() {
+                self.schedule_draft = None;
             } else if self.about_open {
                 self.about_open = false;
+            } else if self.mini {
+                self.set_mini(ctx, false);
             } else if self.done.is_some() && !self.busy() {
                 self.done = None;
             } else {
@@ -978,6 +1058,9 @@ impl App {
         }
         if self.dialog_open() || self.busy() {
             return;
+        }
+        if ctx.input(|i| i.modifiers.command && i.key_pressed(Key::M)) {
+            self.set_mini(ctx, !self.mini);
         }
         if about {
             self.about_open = true;
@@ -988,6 +1071,7 @@ impl App {
                 Tab::FreeSpace,
                 Tab::Drives,
                 Tab::Recycle,
+                Tab::Schedule,
                 Tab::Reports,
                 Tab::Methods,
                 Tab::Settings,
@@ -1030,6 +1114,20 @@ impl App {
                 .collect()
         });
         let mut incoming = dropped;
+        // Paths copied as text (Explorer's "Copy as path") can be pasted into the list.
+        if !self.dialog_open() && self.tab == Tab::Shred && !ctx.wants_keyboard_input() {
+            let pasted: Vec<PathBuf> = ctx.input(|i| {
+                i.events
+                    .iter()
+                    .filter_map(|e| match e {
+                        egui::Event::Paste(text) => Some(crate::util::paths_from_text(text)),
+                        _ => None,
+                    })
+                    .flatten()
+                    .collect()
+            });
+            incoming.extend(pasted);
+        }
         if self.lock.is_some() && self.last_inbox.elapsed() >= Duration::from_millis(250) {
             self.last_inbox = Instant::now();
             let handed = handoff::drain(&self.app_dir);
@@ -1054,6 +1152,10 @@ impl App {
             self.toast("Demo mode: the list holds invented files.", false);
         } else {
             self.add_paths(ctx, incoming);
+            // A dropped drive opens its confirmation, which needs the full window.
+            if self.mini && self.confirm.is_some() {
+                self.set_mini(ctx, false);
+            }
         }
     }
 
@@ -1066,7 +1168,11 @@ impl App {
         }
         if shot.frames == 3 {
             // Now that one point is one pixel, this gives an exact 1280 x 800 image.
-            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(1280.0, 800.0)));
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(if self.mini {
+                vec2(300.0, 260.0)
+            } else {
+                vec2(1280.0, 800.0)
+            }));
         }
         let image = ctx.input(|i| {
             i.events.iter().find_map(|e| match e {
@@ -1191,7 +1297,7 @@ impl App {
                     Stroke::new(1.0_f32, p.border),
                 );
                 ui.spacing_mut().item_spacing.y = 4.0;
-                let items: [(Tab, Icon, &str, Option<usize>); 7] = [
+                let items: [(Tab, Icon, &str, Option<usize>); 8] = [
                     (
                         Tab::Shred,
                         Icon::SHRED,
@@ -1210,6 +1316,12 @@ impl App {
                         Icon::BIN,
                         "Recycle Bin",
                         self.bin_loaded.then_some(self.bin.len()),
+                    ),
+                    (
+                        Tab::Schedule,
+                        Icon::CLOCK,
+                        "Schedule",
+                        (!self.schedules.is_empty()).then_some(self.schedules.len()),
                     ),
                     (
                         Tab::Reports,
@@ -1277,6 +1389,10 @@ impl App {
                         );
                     }
                     if resp.clicked() && !locked {
+                        if matches!(tab, Tab::Reports | Tab::Schedule) && !self.demo {
+                            // Scheduled runs write reports while the window is open.
+                            self.reports = crate::report::load_all(&self.app_dir.join("reports"));
+                        }
                         self.tab = tab;
                         self.done = None;
                         self.selected = None;
@@ -1312,6 +1428,7 @@ impl App {
         let method = self.current_method();
         let verify_files = self.verify_files || method.verify;
         let device_verify = self.settings.verify_devices;
+        let windows_trim = self.windows_trim;
         let Some(confirm) = &mut self.confirm else {
             return;
         };
@@ -1336,12 +1453,16 @@ impl App {
                         ui.set_width(ui.available_width());
                         egui::ScrollArea::vertical()
                             .id_salt("confirm-lines")
-                            .max_height(150.0)
+                            .max_height(if confirm.flash.is_some() && !confirm.notes.is_empty() { 96.0 } else { 150.0 })
                             .show(ui, |ui| {
                                 for line in &confirm.lines {
                                     ui.horizontal_top(|ui| {
                                         ui.label(RichText::new("•").color(p.danger));
-                                        ui.add(egui::Label::new(RichText::new(line).size(13.5)).wrap());
+                                        if super::bidi::needs_native(line) {
+                                            widgets::line_label(ui, line, 13.5, p.text);
+                                        } else {
+                                            ui.add(egui::Label::new(RichText::new(line).size(13.5)).wrap());
+                                        }
                                     });
                                 }
                             });
@@ -1388,6 +1509,15 @@ impl App {
                 for n in &confirm.notes {
                     ui.add_space(2.0);
                     widgets::note(ui, Icon::WARNING, p.warn, n);
+                }
+                if let Some((media, trim)) = confirm.flash {
+                    // Follows the algorithm when it is changed from this dialog.
+                    let advice =
+                        crate::jobs::flash_advice(media, trim, windows_trim, method.passes.len());
+                    if !advice.is_empty() {
+                        ui.add_space(2.0);
+                        widgets::note(ui, Icon::INFO, p.info, &advice.join(" "));
+                    }
                 }
                 if needs_admin {
                     ui.add_space(2.0);
@@ -1820,6 +1950,11 @@ impl eframe::App for App {
             ctx.request_repaint_after(Duration::from_millis(200));
         }
 
+        if self.mini {
+            self.mini_ui(ctx);
+            self.toasts_ui(ctx);
+            return;
+        }
         self.header(ctx);
         self.rail(ctx);
 
@@ -1841,6 +1976,7 @@ impl eframe::App for App {
                         Tab::FreeSpace => self.free_ui(ui),
                         Tab::Drives => self.drives_ui(ui),
                         Tab::Recycle => self.recycle_ui(ui),
+                        Tab::Schedule => self.schedule_ui(ui),
                         Tab::Reports => self.reports_ui(ui),
                         Tab::Methods => self.methods_ui(ui),
                         Tab::Settings => self.settings_ui(ui),
@@ -1849,6 +1985,7 @@ impl eframe::App for App {
             });
 
         self.confirm_dialog(ctx);
+        self.schedule_dialog(ctx);
         self.picker_dialog(ctx);
         self.about_dialog(ctx);
         self.welcome_dialog(ctx);

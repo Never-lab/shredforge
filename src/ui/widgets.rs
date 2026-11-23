@@ -294,6 +294,14 @@ pub fn elided(
 
 /// Paints one elided line, vertically centred in `rect`. Returns whether it was cut.
 pub fn text_in(ui: &Ui, rect: Rect, text: &str, font: FontId, color: Color32) -> bool {
+    // Kurdish, Arabic, Persian and Hebrew names are drawn by Windows, which
+    // joins the letters and orders the words properly.
+    if super::bidi::needs_native(text) {
+        let bold = font.family != egui::FontFamily::Proportional;
+        if let Some(cut) = super::bidi::paint(ui, rect, text, font.size, bold, color, false) {
+            return cut;
+        }
+    }
     let galley = elided(ui, text, font, color, rect.width());
     let cut = galley.elided;
     ui.painter().galley(
@@ -306,6 +314,12 @@ pub fn text_in(ui: &Ui, rect: Rect, text: &str, font: FontId, color: Color32) ->
 
 /// Like [`text_in`], right-aligned.
 pub fn text_in_right(ui: &Ui, rect: Rect, text: &str, font: FontId, color: Color32) {
+    if super::bidi::needs_native(text) {
+        let bold = font.family != egui::FontFamily::Proportional;
+        if super::bidi::paint(ui, rect, text, font.size, bold, color, true).is_some() {
+            return;
+        }
+    }
     let galley = elided(ui, text, font, color, rect.width());
     ui.painter().galley(
         pos2(
@@ -315,6 +329,15 @@ pub fn text_in_right(ui: &Ui, rect: Rect, text: &str, font: FontId, color: Color
         galley,
         color,
     );
+}
+
+/// One line of text that is cut off when too long, such as a path. Names in
+/// right-to-left scripts are drawn by Windows so they read correctly.
+pub fn line_label(ui: &mut Ui, text: &str, size: f32, color: Color32) -> Response {
+    if super::bidi::needs_native(text) {
+        return super::bidi::label(ui, text, size, false, color);
+    }
+    ui.add(egui::Label::new(RichText::new(text).size(size).color(color)).truncate())
 }
 
 /// A designed empty / error state: icon, title, explanation.
