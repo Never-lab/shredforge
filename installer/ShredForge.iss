@@ -3,7 +3,7 @@
 ; the Explorer menu entry is registered under HKCU by the program itself.
 
 #ifndef AppVersion
-  #define AppVersion "1.1.0"
+  #define AppVersion "1.1.1"
 #endif
 ; Where cargo put the EXE and the icon (scripts\package.ps1 passes both).
 #ifndef ExeDir

@@ -22,7 +22,7 @@ Shred files, folders, free space, whole partitions and whole disks, from the app
   <img alt="Setup and portable" src="https://img.shields.io/badge/setup%20%2B%20portable-no%20runtimes-10C98F?style=flat-square" />
   <img alt="No telemetry" src="https://img.shields.io/badge/telemetry-none-10C98F?style=flat-square" />
   <img alt="Tests" src="https://img.shields.io/badge/tests-100%20passing-10C98F?style=flat-square" />
-  <img alt="Version" src="https://img.shields.io/badge/version-1.1.0-FF7A1A?style=flat-square" />
+  <img alt="Version" src="https://img.shields.io/badge/version-1.1.1-FF7A1A?style=flat-square" />
   <img alt="Made by Zheer Khalid" src="https://img.shields.io/badge/made%20by-Zheer%20Khalid-FF5A4E?style=flat-square" />
 </p>
 
