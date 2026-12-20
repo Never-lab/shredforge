@@ -6,7 +6,7 @@ ShredForge overwrites and deletes data. A safety bug can destroy files. Please d
 
 Use GitHub private vulnerability reporting on this repository:
 
-https://github.com/Never-lab/shredforge/security/advisories/new
+https://github.com/zheerkhalid/shredforge/security/advisories/new
 
 If that page is not available, contact the repository owner privately. Do not publish the details until a fix is released.
 
